@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="366" viewBox="0 0 1120 366" role="img" aria-labelledby="title desc">
+  <title id="title">Codex Leap — one click per prompt</title>
+  <desc id="desc">A simulated chat shows the up arrow returning to each previous question. The down arrow at the same position returns to the end.</desc>
+  <defs>
+    <linearGradient id="back" x1="0" x2="1" y1="0.3" y2="0.7">
+      <stop stop-color="#101921"/><stop offset="1" stop-color="#132936"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle r="1.1" cx="12" cy="12" fill="#9cf4d9" opacity=".22"/>
+    </pattern>
+    <linearGradient id="fog" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <clipPath id="viewport"><rect x="0" y="48" width="504" height="191"/></clipPath>
+    <path id="arrow" d="M 0 9 V -9 M -8 -1 L 0 -9 L 8 -1" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.25"/>
+    <style>
+      text { font-family: 'DejaVu Sans', Arial, sans-serif }
+      .bold { font-weight: 700 }
+      .black { fill: #15262e }
+      .muted { fill: #51606c }
+      .mint { fill: #a2f4d6 }
+      .lines { stroke: #e2e8eb; stroke-linecap: round; stroke-width: 7 }
+      .chat { font-size: 16px }
+      .action { font-size: 18px; fill: #dfebef }
+      .thread { transform: translateY(-201px) }
+      .down { opacity: 0 }
+      .tap { opacity: 0 }
+      @media (prefers-reduced-motion: no-preference) {
+        .thread { animation: leap 10s ease-in-out infinite }
+        .down { animation: down 10s linear infinite }
+        .up { animation: up 10s linear infinite }
+        .tap { animation: click 10s ease-out infinite }
+      }
+      @keyframes leap {
+        0%, 6% { transform: translateY(-334px) }
+        13%, 20% { transform: translateY(-300px) }
+        25%, 43% { transform: translateY(-201px) }
+        48%, 66% { transform: translateY(0) }
+        71%, 78% { transform: translateY(-50px) }
+        85%, 100% { transform: translateY(-334px) }
+      }
+      @keyframes down { 0%, 7%, 85%, 100% { opacity: 0 } 68%, 82% { opacity: 1 } 67% { opacity: 0 } }
+      @keyframes up { 0%, 7%, 68%, 100% { opacity: 0 } 8%, 67% { opacity: 1 } }
+      @keyframes click {
+        0%, 17%, 23%, 40%, 46%, 75%, 81%, 100% { opacity: 0 }
+        20%, 43%, 78% { opacity: 1 }
+      }
+    </style>
+  </defs>
+  <rect width="1120" height="366" rx="23" fill="url(#back)"/>
+  <path d="M468 0 H1096 Q1120 0 1120 25 V341 Q1120 366 1096 366 H493Z" fill="url(#dots)"/>
+  <g transform="translate(56 64)">
+    <rect width="57" height="57" rx="16" fill="#a2f4d6"/>
+    <path d="M16 39 L40 15 M20 15 H40 V35 M16 25 L26 15 M30 40 L40 30" stroke="#0e2024" fill="none" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <text x="131" y="110" font-size="52" letter-spacing="-2.3" fill="#f7fffe" class="bold">Codex Leap</text>
+  <text x="56" y="173" class="mint" font-size="30" letter-spacing="-1">Back to the question.</text>
+  <text x="56" y="211" font-size="22" fill="#b3c7d1">One click per prompt.</text>
+  <g transform="translate(74 284)">
+    <circle r="18" fill="#253e46"/><use href="#arrow" stroke="#a2f4d6"/>
+    <text x="30" y="7" class="action">Previous prompt</text>
+    <g transform="translate(237 0)"><circle r="18" fill="#253e46"/><use href="#arrow" transform="rotate(180)" stroke="#a2f4d6"/><text x="30" y="7" class="action">Bottom</text></g>
+  </g>
+  <g transform="translate(559 29)">
+    <rect y="7" width="504" height="308" rx="20" fill="#09141c" opacity=".55"/>
+    <rect width="504" height="308" rx="20" fill="white"/>
+    <circle cx="25" cy="25" r="5" fill="#219a80"/>
+    <text x="40" y="31" class="bold black" font-size="16">Side Chat</text>
+    <g fill="#adb7bf"><circle cx="455" cy="25" r="2"/><circle cx="464" cy="25" r="2"/><circle cx="473" cy="25" r="2"/></g>
+    <path d="M0 48 H504" stroke="#e6eaee"/>
+    <g clip-path="url(#viewport)">
+      <g class="thread chat">
+        <rect x="232" y="60" width="246" height="39" rx="17" fill="#e9f0f5"/>
+        <text x="250" y="85" class="black">Why did the test fail?</text>
+        <text x="27" y="133" class="black">It used the machine’s local time.</text>
+        <path d="M31 157 H403 M31 177 H454 M31 197 H323 M31 217 H395" class="lines"/>
+        <rect x="255" y="261" width="223" height="39" rx="17" fill="#e9f0f5"/>
+        <text x="274" y="286" class="black">How can I fix it?</text>
+        <text x="27" y="334" class="black">Set the test clock to UTC.</text>
+        <path d="M31 358 H428 M31 378 H454 M31 398 H330 M31 418 H383 M31 438 H448 M31 458 H294 M31 478 H384 M31 498 H434" class="lines"/>
+        <text x="27" y="540" class="black">All tests passed.</text>
+      </g>
+    </g>
+    <rect y="207" width="504" height="36" fill="url(#fog)"/>
+    <g transform="translate(252 208)">
+      <g class="up">
+        <circle r="22" cy="2" fill="#192530" opacity=".08"/>
+        <circle r="21" stroke="#cbd3d9" fill="#fff"/>
+        <use href="#arrow" stroke="#19242c"/>
+      </g>
+      <g class="down">
+        <circle r="22" cy="2" fill="#192530" opacity=".08"/>
+        <circle r="21" stroke="#cbd3d9" fill="#fff"/>
+        <use href="#arrow" transform="rotate(180)" stroke="#19242c"/>
+      </g>
+      <circle class="tap" r="25" stroke="#33bd98" stroke-width="4" fill="#a2f4d6" fill-opacity=".35"/>
+    </g>
+    <rect x="20" y="246" rx="19" width="464" height="44" fill="#f9fafb" stroke="#dce2e6"/>
+    <text x="38" y="274" font-size="16" class="muted">Ask a follow-up</text>
+    <path d="M452 268 H466 M459 261 V275" stroke="#7b8994" stroke-linecap="round" stroke-width="1.7"/>
+  </g>
+</svg>

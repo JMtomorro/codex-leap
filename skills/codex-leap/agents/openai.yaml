@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Leap"
+  short_description: "Set up and check prompt navigation on Ubuntu"
+  default_prompt: "Use $codex-leap to check my desktop and explain whether prompt navigation will work before making changes."
