@@ -14,7 +14,7 @@ PYTHON = "/usr/bin/python3"
 UNIT = "codex-leap.service"
 LEGACY = "codex-side-reader.service"
 APP = Path("/usr/lib/chatgpt/ChatGPT")
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 SUPPORT = "https://github.com/JMtomorro/codex-leap#compatibility"
 
 

@@ -19,3 +19,5 @@ Resolve `scripts/leap.py` relative to this skill. Run it with `/usr/bin/python3 
 `arrow-ready` means the pane and control position were identified. `previous-found` means a prompt begins above the viewport. Neither proves that a click happened. If the main pane is available, scroll up in a long answer and click ↑ twice. Scroll down to reveal the original ↓. A stop of about three seconds should hide ↑. Only a visible Side Chat can automatically return to the beginning of a newly completed reply.
 
 For troubleshooting, use the status codes from the user service. Avoid taking screenshots or collecting conversations, window titles, and prompts.
+
+`history-unloaded` means that a blank prefix suggests virtualized history. Only a manual click can trigger a bounded search for older prompts. `no-rows` means that message controls are unavailable. The service logs `history-load` during the search, `corrected` after a manual jump was accepted without moving, and `aligned` when the position checks out. A timeout or interruption stops navigation. Never simulate clicks or force a scroll to bypass those checks.

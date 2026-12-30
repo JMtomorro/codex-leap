@@ -342,12 +342,12 @@ class TestTemporaryButton(unittest.TestCase):
             return "你说："
 
         t.label = label
-        y = {"b1": -1400, "b2": -200, "b3": 120}
-        t.rect = lambda n: (70, y[n], 400, 40)
+        y = {"content": -1400, "b1": -1400, "b2": -200, "b3": 120}
+        t.rect = lambda n: (70, y[n.replace("u", "b")], 400, 40)
         self.assertEqual(t.previous_question(PANEL), ("b2", -300))
-        y.update(b2=100, b3=420, b1=-1100)
+        y.update(b2=100, b3=420, b1=-1100, content=-1100)
         self.assertEqual(t.previous_question(PANEL), ("b1", -1200))
-        y.update(b1=100, b2=1300, b3=1620)
+        y.update(b1=100, b2=1300, b3=1620, content=100)
         self.assertIsNone(t.previous_question(PANEL))
 
     def test_stale_destroy_event_is_drained_before_reuse(self):

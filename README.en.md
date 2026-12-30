@@ -19,13 +19,15 @@
 
 Both panes work independently. **The main chat never scrolls automatically.** Keep Side Chat visible with Codex in the foreground for an entire new turn. Once a long answer finishes and its layout settles, Leap scrolls to the start of that answer. Streaming keeps its normal behavior. If Leap detects that you scrolled back, switched tabs, left the window or locked the screen, it skips the automatic jump. You can still navigate manually when you return.
 
+**A long chat may have only a few turns loaded near the viewport.** When you click ↑, the pane may move a short distance to load older turns before aligning the prompt. Leap uses your original reading position to choose the previous prompt, even if several short turns appear together. Scrolling down, switching chats or leaving the window cancels the search.
+
 ## Compatibility
 
 Tested on **Ubuntu 24.04 LTS with GNOME, a Wayland session, and Codex desktop 26.1209.32027 running through XWayland**. The reader recognizes Simplified Chinese and English controls. This is early software. Desktop updates may change the accessibility tree.
 
 - Requires a local desktop session, AT-SPI, X11 SHAPE, and Python 3.11+. Login startup uses a systemd user service.
 - The executable must be `/usr/lib/chatgpt/ChatGPT`. Other installation paths, native Wayland windows, web browsers, Windows and macOS are outside the current scope.
-- Overlapping windows of identical size, hidden tabs, replies already in progress, short answers and unloaded history can prevent a match. Leap skips a jump when it cannot identify the target.
+- Overlapping windows of identical size, hidden tabs, replies already in progress and short answers can prevent a match. Each click can load up to four overlapping sections of history within about 1.8 seconds. If the prompt is still unavailable, the pane stays at the loaded position. You can click ↑ again.
 - Direction is inferred from content movement. Quick switches, layout changes and tiny trackpad movements can be missed. Codex may hide ↓ when you are already at the bottom.
 
 ## Quick start
@@ -76,13 +78,15 @@ In a new conversation, try “Use `$codex-leap` to check my desktop before insta
 ## Troubleshooting
 
 1. Scroll up in a long answer with at least one prompt above the viewport. Allow a moment for a newly opened pane to be detected.
-2. Run `sleep 5 && ./leap probe` and focus Codex. Look for `main` and `side`. The code `arrow-ready` confirms the button position and `previous-found` indicates a prompt above the viewport. Probing never scrolls.
+2. Run `sleep 5 && ./leap probe` and focus Codex. Look for `main` and `side`. The code `arrow-ready` confirms the button position and `previous-found` indicates a prompt above the viewport. With `history-unloaded`, a click will look for earlier prompts. With `no-rows`, the app has no accessible message rows yet. Probing never scrolls.
 3. For `background`, check focus, the executable path and XWayland. A closed Side Chat may return `no-unique-side`. For `ambiguous-window`, offset overlapping windows.
 4. When reporting an issue, include the OS, client version, display protocol, steps and sanitized status codes. Leave out conversations, secrets and full desktop screenshots.
 
 ## How it works and what it reads
 
 [reader.py](skills/codex-leap/scripts/reader.py) inspects accessible roles, positions, states, controls and hidden speaker labels through AT-SPI. A click resolves the previous user prompt on demand. Automatic positioning checks the new prompt, generation state, reply toolbar and stable layout before requesting one `ScrollTo` on the answer.
+
+Manual navigation uses `ScrollTo` to align a prompt and `ScrollToPoint` to reveal unloaded history within that pane. If the client accepts a manual jump but the view stays put, Leap rechecks the window, chat, layout and prompt position before trying one correction. Automatic jumps and rejected requests are never retried.
 
 [side_arrow.py](skills/codex-leap/scripts/side_arrow.py) draws a temporary circular child window inside the verified client. The helper does not request message bodies or drafts, access conversation databases, connect to the internet, record the screen, simulate input, modify client files or change display scaling. AT-SPI and X11 provide access to desktop controls. Review the code before installing.
 

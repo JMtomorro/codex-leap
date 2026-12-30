@@ -3,9 +3,10 @@
 import math
 import select
 import time
+from contextlib import suppress
 
 import cairo
-from Xlib import X, Xcursorfont, display
+from Xlib import X, Xcursorfont, display, error
 from Xlib.ext import shape
 
 
@@ -203,6 +204,8 @@ class UpButton:
             self.inside = True
         elif event.type == X.LeaveNotify:
             self.inside = False
+        elif event.type == X.ButtonPress and event.detail == X.Button4:
+            return ("up", self.target)
         elif event.type == X.ButtonPress and event.detail == X.Button5:
             return ("down", self.target)
         elif (
@@ -239,4 +242,5 @@ class UpButton:
                 return
 
     def close(self):
-        self.conn.close()
+        with suppress(OSError, error.ConnectionClosedError, error.DisplayError):
+            self.conn.close()

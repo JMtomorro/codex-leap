@@ -6,6 +6,7 @@ import fcntl
 import os
 import re
 import time
+from collections import deque
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -24,6 +25,7 @@ ACCESS = "org.a11y.atspi.Accessible"
 COMPONENT = "org.a11y.atspi.Component"
 PROPS = "org.freedesktop.DBus.Properties"
 TOP_EDGE = dbus.UInt32(2)
+MODAL = 1 << 16
 SELECTED = 1 << 23
 SHOWING = 1 << 25
 VISIBLE = 1 << 30
@@ -71,6 +73,9 @@ PANELS = {
     "status bar",
 }
 TABS = re.compile(r"app-shell-tab-panel-(app-shell-tab:[0-9]+)\Z")
+ARROW_SECONDS = 3.2
+MAX_HISTORY_STEPS = 4
+HISTORY_TIMEOUT = 1.8
 
 
 class Skip(Exception):
@@ -206,6 +211,57 @@ class QuestionTarget:
     panel: Panel
     box: tuple
 
+    def same_slot(self, other):
+        # Chromium rounds the native button and the empty slot independently.
+        return (
+            other is not None
+            and self.window == other.window
+            and self.panel == other.panel
+            and all(abs(a - b) <= 3 for a, b in zip(self.box, other.box, strict=True))
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class HistoryPage:
+    """Only geometry and accessible IDs. Offset is positive below the top."""
+
+    content: str
+    viewport: tuple
+    offset: int
+    height: int
+    question: tuple | None = None
+    first_row: tuple | None = None
+
+    @property
+    def missing_above(self):
+        # A tall empty prefix inside the transcript is a virtualization spacer.
+        # A title or a few pixels of padding at the true start aren't evidence.
+        return bool(
+            self.first_row
+            and self.offset > 6
+            and self.first_row[1] + self.offset > max(64, self.viewport[3] // 20)
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class HistorySearch:
+    target: QuestionTarget
+    page: HistoryPage
+    distance: int
+    boundary: int
+    count: int
+    started: float
+    sent: float
+
+
+@dataclasses.dataclass(frozen=True)
+class Landing:
+    target: QuestionTarget
+    page: HistoryPage
+    boundary: int
+    sent: float
+    corrected: bool = False
+
 
 def arrow_box(bounds, viewport, footer, anchor):
     """Use the built-in down-arrow slot while navigating up."""
@@ -325,6 +381,34 @@ class Tree:
         require(len(frames) == 1, "ambiguous-window")
         return frames[0]
 
+    def is_marker_preview(self, path):
+        """The prompt rail uses a non-modal dialog for a hover preview."""
+        a = self.attrs(path)
+        if (
+            a.get("tag") != "div"
+            or a.get("xml-roles") != "dialog"
+            or not {"z-50", "outline-hidden"} <= set(a.get("class", "").split())
+            or self.state(path) & MODAL
+        ):
+            return False
+        labels = [
+            str(p)
+            for rel, refs in self.call(path, "GetRelationSet")
+            if int(rel) == 2  # LABELLED_BY
+            for s, p in refs
+            if s == self.service
+        ]
+        if len(labels) != 1 or self.role(labels[0]) != "push button":
+            return False
+        button = self.attrs(labels[0])
+        return (
+            button.get("tag") == "button"
+            and {"h-2.5", "w-9", "cursor-interaction"}
+            <= set(button.get("class", "").split())
+            and bool(a.get("id"))
+            and button.get("id") == a["id"] + "-marker"
+        )
+
     def discover(self):
         frame = self.active_frame()
         todo = [(frame, False, False, None, False, False)]
@@ -334,6 +418,8 @@ class Tree:
                 break
             path, main, aside, panel, thread, layout = todo.pop()
             role = self.role(path)
+            if role == "dialog" and self.is_marker_preview(path):
+                continue
             require(role not in ("dialog", "alert dialog"), "dialog")
             if role not in PANELS:
                 continue
@@ -577,13 +663,22 @@ class Tree:
         anchor = self.down_slot(panel, footer, viewport)
         return arrow_box(self.bounds(), viewport, fy, anchor)
 
-    def previous_question(self, panel, landed=None):
-        # Resolve on user click, independently of stream state or answer controls.
-        x, top, width, _ = self.verify(panel)
+    def history_view(self, panel):
+        viewport = self.verify(panel)
         content, _ = self.sections(panel)
+        _, y, w, h = self.rect(content)
+        require(w > 0 and h > 0, "hidden")
+        return HistoryPage(content, viewport, viewport[1] - y, h)
+
+    def question_page(self, page, landed=None, boundary=0):
+        # Follow the original reading position when loading virtualized rows.
+        # A newly mounted question may now be below the top of the viewport.
+        x, top, width, _ = page.viewport
         bubble = None
-        for idx, node in enumerate(self.rows(content)):
+        leading = deque(maxlen=6)
+        for idx, node in enumerate(self.rows(page.content)):
             require(idx < 6000, "history-limit")
+            leading.append(node)
             role = self.role(node)
             if (
                 role in ("section", "panel", "paragraph")
@@ -603,17 +698,47 @@ class Tree:
                     ww > 0
                     and hh > 0
                     and x - 6 <= xx <= x + width + 6
-                    and yy < top - 6
+                    and yy < top + boundary - 6
                     and not (
-                        landed and anchor == landed[0] and abs(yy - top - landed[1]) < 8
+                        landed
+                        and anchor == landed[0]
+                        and abs(yy - top - boundary - landed[1]) < 8
                     )
                 ):
-                    return anchor, yy - top
+                    return dataclasses.replace(page, question=(anchor, yy - top))
             bubble = None
-        return None
+        for node in reversed(leading):
+            xx, yy, ww, hh = self.rect(node)
+            if ww > 0 and hh > 0 and x - 6 <= xx <= x + width + 6:
+                return dataclasses.replace(page, first_row=(node, yy - top))
+        return page
+
+    def previous_question(self, panel, landed=None):
+        return self.question_page(self.history_view(panel), landed).question
+
+    def move_content(self, page, distance):
+        # Chromium interprets the point relative to its web document for a
+        # nested scroller. Keep the content's X offset and move only this pane.
+        require(
+            self.bounds and distance and 0 <= page.offset - distance < page.height,
+            "history-distance",
+        )
+        wx, wy, _, _ = self.bounds()
+        x, top, _, _ = page.viewport
+        cx, cy, _, _ = self.rect(page.content)
+        require(abs(top - cy - page.offset) <= 4, "moved-history")
+        return bool(
+            self.call(
+                page.content,
+                "ScrollToPoint",
+                COMPONENT,
+                "uii",
+                (dbus.UInt32(0), wx + cx - x, wy + cy - top + distance),
+            )
+        )
 
     def scroll_heading(self, heading):
-        # The only action sent to Codex. It never requests focus or synthesizes input.
+        # Neither scroll operation requests focus or synthesizes input.
         return bool(self.call(heading, "ScrollTo", COMPONENT, "u", (TOP_EDGE,)))
 
     def align(self, turn):
@@ -638,6 +763,9 @@ class Watcher:
         self.mode = "cold"
         self.last_phase = None
         self.landed = None
+        self.search = None
+        self.landing = None
+        self.at_start = False
         self.previous = None
         self.recheck = self.last = 0.0
         self.pending = self.scrolled = None
@@ -749,7 +877,7 @@ class Watcher:
             self.emit("rejected")
             return
         self.emit("scroll-requested")
-        self.scrolled = (p, turn.answer, now, "")
+        self.scrolled = (p, turn.answer, now)
 
     def question_target(self):
         if self.panel is None:
@@ -763,17 +891,61 @@ class Watcher:
             self.apply and target.window == self.window and self.panel == target.panel,
             "stale-button",
         )
-        self.validate()
-        t = self.tree
-        p = self.panel
-        prefix = "question-side-" if p.tab else "question-main-"
-        found = t.previous_question(p, self.landed)
-        if found is None:
-            self.emit(prefix + "at-first")
+        if self.search:
+            # A second click while loading must not issue a second page scroll.
+            self.emit(self.question_prefix + "loading")
             return
-        node, relative_y = found
         self.validate()
-        require(t.question_position(p) == target.box, "moved-button")
+        self.at_start = False
+        self.scrolled = self.landing = None
+        if self.mode in ("busy", "settling"):
+            self.mode = "cold"
+            self.pending = self.armed_user = self.position = None
+        t = self.tree
+        page = t.question_page(t.history_view(self.panel), self.landed)
+        if not page.question and not page.first_row and page.offset > 6:
+            # The previous turn may have just unmounted. Wait for a fresh
+            # snapshot without scrolling an unidentified or empty transcript.
+            now = time.monotonic()
+            self.search = HistorySearch(target, page, 0, 0, 0, now, now)
+            self.emit(self.question_prefix + "waiting-for-rows")
+            return
+        self.navigate(target, page, 0, 0, time.monotonic())
+
+    @property
+    def question_prefix(self):
+        return "question-side-" if self.panel.tab else "question-main-"
+
+    def navigate(self, target, page, boundary, count, started):
+        """Align a known prompt or load a small, overlapping slice of history."""
+        t, p, prefix = self.tree, self.panel, self.question_prefix
+        if not page.question and not page.missing_above:
+            self.at_start = True
+            self.emit(prefix + ("at-first" if page.first_row else "no-rows"))
+            return
+        self.validate()
+        require(target.same_slot(self.question_target()), "moved-button")
+        current = t.history_view(p)
+        require(
+            current.content == page.content
+            and current.viewport == page.viewport
+            and abs(current.offset - page.offset) <= 6,
+            "moved-history",
+        )
+        if not page.question:
+            require(count < MAX_HISTORY_STEPS, "history-step-limit")
+            require(time.monotonic() - started < HISTORY_TIMEOUT, "history-timeout")
+            distance = min(page.offset, round(page.viewport[3] * 0.8))
+            require(self.guard() == self.window, "focus-changed")
+            if not t.move_content(page, distance):
+                self.emit(prefix + "history-rejected")
+                return
+            self.search = HistorySearch(
+                target, page, distance, boundary, count + 1, started, time.monotonic()
+            )
+            self.emit(prefix + "history-load")
+            return
+        node, relative_y = page.question
         require(
             abs(t.rect(node)[1] - t.rect(p.root)[1] - relative_y) <= 8, "moved-question"
         )
@@ -781,33 +953,125 @@ class Watcher:
         if not t.scroll_heading(node):
             self.emit(prefix + "rejected")
             return
-        # Explicit navigation takes priority over a pending automatic scroll.
-        if self.mode in ("busy", "settling"):
-            self.mode = "cold"
-            self.pending = self.armed_user = self.position = None
-        self.scrolled = (p, node, time.monotonic(), prefix)
+        self.landing = Landing(target, page, boundary, time.monotonic())
         self.emit(prefix + "requested")
 
+    def check_landing(self, now):
+        """Some Chromium nodes acknowledge ScrollTo while being unmounted."""
+        job = self.landing
+        if now - job.sent < 0.22:
+            return 0.06
+        self.landing = None
+        t, p, prefix = self.tree, self.panel, self.question_prefix
+        self.validate()
+        current = t.history_view(p)
+        prev = job.page
+        require(
+            current.content == prev.content and current.viewport == prev.viewport,
+            "history-changed",
+        )
+        node, old_y = prev.question
+        delta = old_y + prev.offset - current.offset
+        if current.height != prev.height:
+            delta = t.rect(node)[1] - current.viewport[1]
+        if abs(delta) <= 12:
+            self.landed = (node, delta)
+            self.emit(prefix + "aligned")
+            return 0.08
+        # Correct only a verified no-op, never rejected actions, automatic
+        # positioning, partial moves, reflows, late responses or new prompts.
+        if (
+            not job.corrected
+            and now - job.sent < 0.75
+            and abs(current.offset - prev.offset) <= 2
+            and current.height == prev.height
+        ):
+            fresh = t.question_page(current, self.landed, job.boundary)
+            if fresh.question and abs(fresh.question[1] - old_y) <= 4:
+                self.validate()
+                require(job.target.same_slot(self.question_target()), "moved-button")
+                require(self.guard() == self.window, "focus-changed")
+                if t.move_content(current, -fresh.question[1]):
+                    self.landing = Landing(
+                        job.target, fresh, job.boundary, time.monotonic(), True
+                    )
+                    self.emit(prefix + "corrected")
+                    return 0.23
+        self.landed = None
+        _, footer = t.sections(p)
+        visible = 0 < delta < t.rect(footer)[1] - current.viewport[1] - 20
+        self.emit(prefix + ("visible" if visible else "not-aligned"))
+        return 0.08
+
+    def advance_history(self, now):
+        """Wait without blocking either button. Never continue across user motion."""
+        job = self.search
+        require(now - job.started < HISTORY_TIMEOUT, "history-timeout")
+        require(self.guard() == self.window, "background")
+        if now - job.sent < 0.10:
+            return 0.05
+        self.validate()
+        prev = job.page
+        current = self.tree.history_view(self.panel)
+        require(
+            prev.content == current.content and prev.viewport == current.viewport,
+            "history-changed",
+        )
+        moved = prev.offset - current.offset
+        if not job.distance:
+            require(abs(moved) <= 4, "history-interrupted")
+            page = self.tree.question_page(current, self.landed)
+            if not page.question and not page.first_row and now - job.sent < 0.35:
+                return 0.06
+            self.search = None
+            self.navigate(job.target, page, 0, 0, job.started)
+            return 0.06
+        if abs(moved) < 3 and now - job.sent < 0.35:
+            return 0.06
+        # A virtualizer can change the estimated height of earlier messages
+        # while keeping the already rendered rows fixed on screen.
+        if (
+            prev.height != current.height
+            and prev.first_row
+            and abs(moved - job.distance) > 10
+        ):
+            anchor, old_y = prev.first_row
+            moved = self.tree.rect(anchor)[1] - current.viewport[1] - old_y
+        require(abs(moved - job.distance) <= 10 and moved > 0, "history-interrupted")
+        boundary = job.boundary + moved
+        page = self.tree.question_page(current, self.landed, boundary)
+        if (
+            not page.question
+            and now - job.sent < 0.28
+            and (not page.first_row or page.first_row[0] == prev.first_row[0])
+        ):
+            # Chromium may have delivered geometry before the new AT-SPI rows.
+            return 0.06
+        self.search = None
+        self.navigate(job.target, page, boundary, job.count, job.started)
+        return 0.06 if self.search else 0.23
+
     def step(self):
+        navigating = bool(self.search or self.landing)
         try:
             now = time.monotonic()
+            if self.search:
+                return self.advance_history(now)
+            if self.landing:
+                return self.check_landing(now)
             if self.scrolled and now - self.scrolled[2] >= 0.4:
-                p, answer, _, prefix = self.scrolled
+                p, answer, _ = self.scrolled
                 self.scrolled = None
                 if self.guard() == self.window and (
                     not p.tab or self.tree.state(p.tab) & SELECTED
                 ):
                     delta = self.tree.rect(answer)[1] - self.tree.rect(p.root)[1]
-                    if prefix:
-                        self.landed = (answer, delta) if -112 <= delta <= 100 else None
-                    result = "aligned" if abs(delta) <= 12 else "not-aligned"
-                    if prefix and delta > 12:
-                        _, footer = self.tree.sections(p)
-                        if self.tree.rect(answer)[1] < self.tree.rect(footer)[1] - 20:
-                            result = "visible"
-                    self.emit(prefix + result)
+                    self.emit("aligned" if abs(delta) <= 12 else "not-aligned")
             self.tick(now)
         except Skip as reason:
+            if navigating:
+                self.landing = self.search = None
+                self.emit("question-skipped-" + str(reason))
             if self.mode in ("busy", "settling"):
                 self.emit("skipped-" + str(reason))
             elif str(reason) in (
@@ -882,12 +1146,23 @@ class Direction:
         old, old_h = self.last
         dy = offset - old
         dh = height - old_h
-        if abs(dy) >= 4 or abs(dh) >= 4:
-            self.last = (offset, height)
-            if dy >= 4 and dy + min(0, dh) >= 4:
-                self.until = now + 3.2
-            elif dy <= -4 and dy + max(0, dh) <= -4:
-                self.until = 0.0
+        # Accumulate tiny touchpad deltas. If the bottom edge stays pinned,
+        # it was a layout update (including streaming), not reading motion.
+        if abs(dy) >= 2 or abs(dh) >= 2:
+            if abs(dy + dh) <= 1 and abs(dh) >= 2:
+                self.last = (offset, height)
+            elif dy >= 2:
+                # Virtualization can shrink the content by more than the
+                # gesture. In that case the two edges move in opposite ways.
+                self.last = (offset, height)
+                self.until = now + ARROW_SECONDS
+            elif dy <= -4 or (dy <= -2 and not self.until):
+                # Ignore a one-to-three pixel bounce at the end of an up flick.
+                self.last = (offset, height)
+                if dy + max(0, dh) <= -2 and not pressed:
+                    self.until = 0.0
+            elif abs(dh) >= 2:
+                self.last = (old, height)
         # Finish a click safely, but do not keep a stationary hover alive.
         if self.until and pressed:
             self.until = max(self.until, now + 0.8)
@@ -895,7 +1170,7 @@ class Direction:
             self.until = 0.0
         return bool(self.until)
 
-    def sample(self, view, now, pressed=False):
+    def sample(self, view, now, pressed=False, landing=None):
         t = view.tree
         p = view.panel
         if p is None:
@@ -912,7 +1187,25 @@ class Direction:
         _, top, width, h = t.rect(p.root)
         _, y, cw, ch = t.rect(self.content)
         require(width > 100 and h > 100 and cw > 0 and ch > 0, "hidden")
-        return self.update((p, self.content, width, h, cw), y - top, ch, now, pressed)
+        # A transient scrollbar can change content width without changing pane.
+        key = (p, self.content, width, h)
+        landing = view.landing or landing
+        if (
+            landing
+            and landing.boundary
+            and self.key == key
+            and self.until > now
+            and landing.page.content == self.content
+            and abs(top - y - landing.page.offset - landing.page.question[1]) <= 5
+        ):
+            # A short previous turn may be just below the top after loading.
+            # Its final alignment is part of the up click, not a down gesture.
+            self.last = (y - top, ch)
+        visible = self.update(key, y - top, ch, now, pressed)
+        if y >= top - 2 and not pressed:
+            self.until = 0.0
+            return False
+        return visible
 
 
 class Panes:
@@ -946,27 +1239,39 @@ class Panes:
             if not (due or sample):
                 continue
             tracker = self.directions[i]
+            landing = view.landing
             try:
                 if due:
                     delay = view.step()
+                    if view.panel is None and self.manual:
+                        delay = min(delay, 0.38)
                     self.due[i] = time.monotonic() + delay
                 if self.manual:
                     pressed = bool(buttons and buttons[i].pressed is not None)
-                    visible = tracker.sample(view, now, pressed)
-                    self.targets[i] = view.question_target() if visible else None
+                    visible = tracker.sample(view, now, pressed, landing)
+                    if not visible:
+                        self.targets[i] = None
+                    else:
+                        target = view.question_target()
+                        if not target.same_slot(self.targets[i]):
+                            self.targets[i] = target
             except dbus.DBusException:
                 self.targets[i] = None
-                tracker.clear()
+                if view.search:
+                    self.emit("question-skipped-stale")
+                tracker.content = None
                 view.reset()
-                self.due[i] = now + 0.25
+                self.due[i] = now + 0.1
             except Skip:
                 self.targets[i] = None
-                tracker.clear()
+                # An empty composer slot during a short re-render should not
+                # erase the up gesture. A new panel/content ID still resets it.
+                tracker.content = None
                 view.recheck = 0.0
-                self.due[i] = now + 0.18
+                self.due[i] = now + 0.08
         if sample:
             self.check_movement = now + (
-                0.11 if any(v.panel for v in self.readers) else 0.4
+                0.075 if any(v.panel for v in self.readers) else 0.25
             )
         due = min(self.due)
         if self.manual:
@@ -978,21 +1283,28 @@ class Panes:
             i = self.targets.index(target)
             self.directions[i].until = 0.0
             self.targets[i] = None
+            self.readers[i].search = self.readers[i].landing = None
+
+    def up(self, target):
+        if target in self.targets:
+            i = self.targets.index(target)
+            self.directions[i].until = time.monotonic() + ARROW_SECONDS
 
     def click(self, clicked):
         if clicked is None or clicked not in self.targets:
             return
         idx = self.targets.index(clicked)
         view = self.readers[idx]
-        self.directions[idx].until = time.monotonic() + 3.2
         try:
             view.jump_question(clicked)
+            if not view.at_start:
+                self.up(clicked)
         except Skip as reason:
             self.emit("question-skipped-" + str(reason))
         except (dbus.DBusException, OSError, ValueError, *DISPLAY_ERRORS):
             self.emit("question-skipped-stale")
             view.reset()
-        self.due[idx] = 0.0
+        self.due[idx] = time.monotonic() + (0.06 if view.search else 0.23)
 
     def leave(self, reason):
         if self.readers[0].mode in ("busy", "settling"):
@@ -1051,17 +1363,20 @@ def run(apply, verbose):
 
     log("automatic" if apply else "read-only")
     buttons = []
-    if apply:
-        try:
-            buttons = [open_button()]
-            buttons.append(type(buttons[0])())
-        except (ImportError, OSError, RuntimeError, *DISPLAY_ERRORS):
-            for button in buttons:
-                button.close()
-            buttons = []
-            log("unavailable-arrow")
+    retry_buttons = 0.0
     while True:
-        delay = 1.0
+        delay = 0.3
+        if apply and not buttons and time.monotonic() >= retry_buttons:
+            try:
+                buttons = [open_button()]
+                buttons.append(type(buttons[0])())
+                panes = None
+            except (ImportError, OSError, RuntimeError, *DISPLAY_ERRORS):
+                for button in buttons:
+                    button.close()
+                buttons = []
+                retry_buttons = time.monotonic() + 5
+                log("unavailable-arrow")
         try:
             if guard is None:
                 guard = window_guard(session)
@@ -1103,7 +1418,10 @@ def run(apply, verbose):
             clicked = buttons[0].wait(delay, *buttons[1:])
             if clicked and panes:
                 if isinstance(clicked, tuple):
-                    panes.down(clicked[1])
+                    if clicked[0] == "down":
+                        panes.down(clicked[1])
+                    elif clicked[0] == "up":
+                        panes.up(clicked[1])
                 else:
                     panes.click(clicked)
         except (OSError, RuntimeError, ValueError, *DISPLAY_ERRORS):
@@ -1111,6 +1429,7 @@ def run(apply, verbose):
             for button in buttons:
                 button.close()
             buttons = []
+            retry_buttons = time.monotonic() + 1
             panes = None
 
 
@@ -1127,11 +1446,17 @@ def probe():
             try:
                 panel = tree.discover()
                 tree.question_position(panel)
-                print(
-                    name,
-                    "arrow-ready",
-                    "previous-found" if tree.previous_question(panel) else "first",
+                page = tree.question_page(tree.history_view(panel))
+                status = (
+                    "previous-found"
+                    if page.question
+                    else "history-unloaded"
+                    if page.missing_above
+                    else "first"
+                    if page.first_row
+                    else "no-rows"
                 )
+                print(name, "arrow-ready", status)
             except Skip as exc:
                 print(name, str(exc))
     except Skip as exc:
